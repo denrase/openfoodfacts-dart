@@ -26,6 +26,29 @@ class HttpHelper {
   /// A protected constructor to allow subclasses to create themselves.
   HttpHelper.internal();
 
+  /// Optional [http.Client] to use for all HTTP requests.
+  /// When set, all requests go through this client instead of the top-level
+  /// `http.get()` / `http.post()` etc. functions.
+  /// This allows wrapping with instrumentation (e.g. Sentry) or testing.
+  http.Client? client;
+
+  /// Returns [client] if set, otherwise creates a one-shot client.
+  /// When [client] is null, each call creates and closes a fresh client
+  /// (same behavior as the top-level `http.get()` etc.).
+  Future<http.Response> _send(
+    Future<http.Response> Function(http.Client) fn,
+  ) async {
+    if (client != null) {
+      return fn(client!);
+    }
+    final c = http.Client();
+    try {
+      return await fn(c);
+    } finally {
+      c.close();
+    }
+  }
+
   static const String FROM = 'anonymous';
 
   /// Adds user agent data to parameters, for statistics purpose
@@ -66,18 +89,18 @@ class HttpHelper {
     final bool addCookiesToHeader = false,
     final bool addCredentialsToHeader = false,
   }) async {
-    http.Response response = await http.get(
-      uri,
-      headers: _buildHeaders(
-        user: user,
-        uriHelper: uriHelper,
-        addCredentialsToHeader: addCredentialsToHeader,
-        bearerToken: bearerToken,
-        addCookieToHeader: addCookiesToHeader,
+    return _send(
+      (c) => c.get(
+        uri,
+        headers: _buildHeaders(
+          user: user,
+          uriHelper: uriHelper,
+          addCredentialsToHeader: addCredentialsToHeader,
+          bearerToken: bearerToken,
+          addCookieToHeader: addCookiesToHeader,
+        ),
       ),
     );
-
-    return response;
   }
 
   /// Send a http post request to the specified uri.
@@ -103,14 +126,16 @@ class HttpHelper {
       }
     }
 
-    return http.post(
-      uri,
-      headers: _buildHeaders(
-        user: user,
-        uriHelper: uriHelper,
-        addCredentialsToHeader: addCredentialsToHeader,
+    return _send(
+      (c) => c.post(
+        uri,
+        headers: _buildHeaders(
+          user: user,
+          uriHelper: uriHelper,
+          addCredentialsToHeader: addCredentialsToHeader,
+        ),
+        body: addUserAgentParameters(body),
       ),
-      body: addUserAgentParameters(body),
     );
   }
 
@@ -120,13 +145,15 @@ class HttpHelper {
     User? user,
     required final UriHelper uriHelper,
     final String? bearerToken,
-  }) async => http.delete(
-    uri,
-    headers: _buildHeaders(
-      user: user,
-      uriHelper: uriHelper,
-      addCredentialsToHeader: false,
-      bearerToken: bearerToken,
+  }) async => _send(
+    (c) => c.delete(
+      uri,
+      headers: _buildHeaders(
+        user: user,
+        uriHelper: uriHelper,
+        addCredentialsToHeader: false,
+        bearerToken: bearerToken,
+      ),
     ),
   );
 
@@ -137,15 +164,17 @@ class HttpHelper {
     User? user,
     required final UriHelper uriHelper,
     final String? bearerToken,
-  }) async => http.put(
-    uri,
-    headers: _buildHeaders(
-      user: user,
-      uriHelper: uriHelper,
-      addCredentialsToHeader: false,
-      bearerToken: bearerToken,
+  }) async => _send(
+    (c) => c.put(
+      uri,
+      headers: _buildHeaders(
+        user: user,
+        uriHelper: uriHelper,
+        addCredentialsToHeader: false,
+        bearerToken: bearerToken,
+      ),
+      body: jsonBody,
     ),
-    body: jsonBody,
   );
 
   /// Sends an http POST request to the specified uri with a JSON body.
@@ -154,8 +183,9 @@ class HttpHelper {
     final String jsonBody, {
     required final UriHelper uriHelper,
     required final String bearerToken,
-  }) async =>
-      http.post(uri, headers: _getBearerHeader(bearerToken), body: jsonBody);
+  }) async => _send(
+    (c) => c.post(uri, headers: _getBearerHeader(bearerToken), body: jsonBody),
+  );
 
   static const String userInfoForTest = 'off:off';
 
@@ -170,16 +200,18 @@ class HttpHelper {
     required final UriHelper uriHelper,
     final String? bearerToken,
     final bool addUserAgentParameters = true,
-  }) async => http.patch(
-    uri,
-    headers: _buildHeaders(
-      user: user,
-      uriHelper: uriHelper,
-      addCredentialsToHeader: false,
-      bearerToken: bearerToken,
-    ),
-    body: jsonEncode(
-      addUserAgentParameters ? HttpHelper.addUserAgentParameters(body) : body,
+  }) async => _send(
+    (c) => c.patch(
+      uri,
+      headers: _buildHeaders(
+        user: user,
+        uriHelper: uriHelper,
+        addCredentialsToHeader: false,
+        bearerToken: bearerToken,
+      ),
+      body: jsonEncode(
+        addUserAgentParameters ? HttpHelper.addUserAgentParameters(body) : body,
+      ),
     ),
   );
 
@@ -226,7 +258,12 @@ class HttpHelper {
     }
 
     // get the response status
-    http.StreamedResponse response = await request.send();
+    http.StreamedResponse response;
+    if (client != null) {
+      response = await client!.send(request);
+    } else {
+      response = await request.send();
+    }
 
     if (response.statusCode == 200) {
       String responseBody = await extractResponseAsString(response);
